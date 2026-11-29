@@ -1,99 +1,92 @@
+/*
+ * =====================================================================================
+ *  ARCHIVO      : rover_pose_controller.h
+ *  DESCRIPCION  : Controladores de POSE (alto nivel). Dado donde esta el robot (pose) y a
+ *                 donde debe ir (objetivo), calculan las velocidades del cuerpo (v, w).
+ *
+ *  VARIABLES DE ERROR comunes a todos los controladores (figura en el manual):
+ *      dx = x_obj - x,   dy = y_obj - y
+ *      rho     = sqrt(dx^2 + dy^2)                distancia al objetivo
+ *      phi     = atan2(dy, dx)                    direccion robot -> objetivo
+ *      alpha   = wrap(phi - theta)                cuanto debe girar el robot para "mirar" al objetivo
+ *      beta    = wrap(theta_obj - phi)            angulo entre la linea de llegada y la orientacion final
+ *      e_theta = wrap(theta_obj - theta)          error de orientacion final
+ *
+ *  CONTROLADORES IMPLEMENTADOS (seleccion con CTRL <n> o con los switches SW[2:0]):
+ *      0 PID      : PID sobre alfa + v proporcional a rho. Gira en el sitio si alfa es grande.
+ *      1 LYAPUNOV : Aicardi et al. (1995). Estabilidad garantizada por una funcion de Lyapunov.
+ *      2 POLAR    : ley lineal en coordenadas polares (Astolfi 1999 / Siegwart 2011).
+ *      3 SMC      : control por modos deslizantes con capa limite (robusto a deslizamiento).
+ *      4 FUZZY    : controlador difuso Takagi-Sugeno de orden 0 con 15 reglas.
+ *
+ *  ETAPAS (iguales para todos, para compararlos con las mismas reglas):
+ *      APPROACH : se aplica la ley propia de cada controlador hasta entrar en el radio de llegada.
+ *      FINAL    : (solo objetivos "finales") v = 0 y se gira en el sitio hasta |e_theta| < ang_tol
+ *                 con una ley P comun:  w = signo(e) * max(final_kp*|e|, final_wmin).
+ *      DONE     : objetivo cumplido.
+ *  Los puntos intermedios de una mision (final = false) se dan por cumplidos al entrar en
+ *  su radio, sin detenerse.
+ *  Modulo PORTABLE.
+ * =====================================================================================
+ */
 #ifndef ROVER_POSE_CONTROLLER_H_
 #define ROVER_POSE_CONTROLLER_H_
 
+#include "rover_types.h"
 #include "rover_pid.h"
 
-// TYPE: rover_pose_t
-// Description: structure used to define the pose (x,y,theta)
-// Fields:      - x: position in the x-axis 
-//              - y: position in the y-axis
-//				- theta: angle of orientation (with respect to the x-axis)
+/* Objetivo de un controlador de pose. */
 typedef struct {
-	float x;
-	float y;
-	float theta;
-} rover_pose_t;
+	float x, y, theta;   /* pose objetivo [m, m, rad]                                   */
+	bool  final;         /* true: detenerse y orientarse; false: punto de paso          */
+	float radius;        /* radio de llegada [m]                                         */
+} rover_goal_t;
 
-// TYPE: rover_velocities_t
-// Description: structure used to define the linear and angular velocities
-// Fields:      - v: linear velocity
-//              - w: angular velocity
+/* Etapas */
+#define POSE_STAGE_APPROACH  0u
+#define POSE_STAGE_FINAL     1u
+#define POSE_STAGE_DONE      2u
+
+/* Errores calculados en cada periodo (se registran en la telemetria). */
 typedef struct {
-	float v;
-	float w;
-} rover_velocities_t;
+	float   rho;       /* [m]   */
+	float   alpha;     /* [rad] */
+	float   beta;      /* [rad] */
+	float   e_theta;   /* [rad] */
+	uint8_t stage;
+} rover_pose_errors_t;
 
-// TYPE: rover_pose_control_t
-// Description: enumeration use to define the type of motion controller
-// Fields:      - RoverPoseControl_PID: PID pose controller
-//              - RoverPoseControl_Lyapunov: Lyapunov pose controller
-typedef enum {
-	RoverPoseControl_PID,
-	RoverPoseControl_Lyapunov
-} rover_pose_control_t;
-
-// TYPE: rover_lyapunov_const_t
-// Description: structure used to store the gains of the Lyapunov controller
-// Fields:      - K1: Gain K1
-//              - K2: Gain K2
-//              - Q1: Gain Q1
-//              - Q2: Gain Q2
+/* Estado interno de un controlador de pose. */
 typedef struct {
-	float K1;
-	float K2;
-	float Q1;
-	float Q2;
-} rover_lyapunov_const_t;
+	rover_controller_id_t id;
+	uint8_t     stage;
+	rover_pid_t heading_pid;     /* usado por el controlador PID                           */
+	uint8_t     pid_mode;        /* PID: 0 = girando en el sitio, 1 = avanzando            */
+	bool        dir_decided;     /* POLAR: sentido de marcha decidido para este objetivo  */
+	float       dir;             /* POLAR: +1 adelante, -1 atras                           */
+} rover_pose_ctrl_t;
 
-// TYPE: rover_pid_params_t
-// Description: structure used to store the parameters of the PID pose controller
-// Fields:      - set_linear_velocity: Linear velocity set for the robot
-//              - radius_to_stop: How close from the desired pose the robot can stop moving
-//				- pid_const: PID controller parameters
-typedef struct {
-	float set_linear_velocity;
-	float radius_to_stop;
-	rover_PID_const_t pid_const;
-} rover_pid_params_t;
+/* Inicializa el controlador con el tipo 'id' y borra su memoria. */
+void PoseCtrl_Init(rover_pose_ctrl_t *pc, rover_controller_id_t id);
 
-// TYPE: rover_pose_control_params_t
-// Description: union used to store the parameters of the pose controller
-// Fields:      - lyapunov: Parameters of the Lyapunov controller
-//              - pid: Parameters of the PID controller
-typedef union {
-	rover_lyapunov_const_t * lyapunov;
-	rover_pid_params_t * pid;
-} rover_pose_control_params_t;
+/* Llamar cada vez que cambia el objetivo (nuevo waypoint): reinicia etapa y memoria. */
+void PoseCtrl_NewGoal(rover_pose_ctrl_t *pc);
 
-// FUNCTION: SubtractPose()
-// Description: function to compute the difference between two poses
-// Parameters:  - pose_1: pose to be subtracted
-//              - pose_2: pose to be subtracted
-// Return:      difference between the two poses
-rover_pose_t SubtractPose(const rover_pose_t * pose_1, const rover_pose_t * pose_2);
+/* Calcula los errores geometricos entre la pose y el objetivo (sin modificar estado). */
+void PoseCtrl_ComputeErrors(const rover_pose_t *pose, const rover_goal_t *goal, rover_pose_errors_t *err);
 
-// FUNCTION: PoseController_Init()
-// Description: function to clear the pose controller parameters
-// Parameters:  - type: Type of controller
-//				- params: Parameters of the pose controller
-// Return:      N/A
-void PoseController_Init(const rover_pose_control_t type, const rover_pose_control_params_t * params);
+/* Ejecuta un periodo del controlador.
+ *   pose  : pose actual (odometria)            goal : objetivo
+ *   dt    : periodo [s]                        out  : velocidades calculadas (v, w)
+ *   err   : errores y etapa (para registrar)
+ * Devuelve true cuando el objetivo esta cumplido (etapa DONE). */
+bool PoseCtrl_Run(rover_pose_ctrl_t *pc, const rover_pose_t *pose, const rover_goal_t *goal,
+                  float dt, rover_velocities_t *out, rover_pose_errors_t *err);
 
-// FUNCTION: PoseController_Run()
-// Description: function apply a pose controller to the robot
-// Parameters:  - type: Type of controller
-//              - params: Parameters of the pose controller
-//              - pose: Current robot pose
-//              - desired_pose: Desired robot pose
-//              - pose_error: Difference between the Current and Desired robot pose
-//				- velocities: linear and angular velocities for the robot motion
-// Return:      bytes sent if message is successfully queued, < 0 if failed
-bool PoseController_Run(
-	const rover_pose_control_t type,
-	const rover_pose_control_params_t * params,
-	const rover_pose_t * pose,
-	const rover_pose_t * desired_pose,
-	rover_pose_t * pose_error,
-	rover_velocities_t * velocities);
+/* Nombre corto del controlador ("PID", "LYAPUNOV", ...). */
+const char *PoseCtrl_Name(rover_controller_id_t id);
+
+/* Busca un controlador por nombre o numero ("PID", "lyap", "2"...). Devuelve CTRL_COUNT si no existe. */
+rover_controller_id_t PoseCtrl_FromString(const char *s);
 
 #endif /* ROVER_POSE_CONTROLLER_H_ */

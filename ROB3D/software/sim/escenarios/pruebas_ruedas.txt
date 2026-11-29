@@ -1,0 +1,35 @@
+# Identificacion de motores (lazo abierto) y prueba del lazo de velocidad:
+# compara el control de orugas OPEN (solo feedforward) contra PI.
+SET tel_div 1
+SET sen_div 0
+MODE IDENT
+@place
+START
+@wait
+@sleep 500
+MODE WHEEL
+WHEEL OPEN
+@place
+START
+@wait
+@sleep 500
+WHEEL PI
+@place
+START
+@wait
+@sleep 500
+# mismo objetivo con PID de pose y los dos lazos de rueda
+MODE GOAL
+GOAL 1.0 1.0 90
+CTRL PID
+WHEEL OPEN
+@place
+START
+@wait
+@sleep 500
+WHEEL PI
+@place
+START
+@wait
+DUMP
+@sleep 3000

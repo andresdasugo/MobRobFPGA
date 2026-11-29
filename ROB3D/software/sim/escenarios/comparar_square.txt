@@ -1,0 +1,30 @@
+# Compara los 5 controladores recorriendo un cuadrado de 1 m (mision SQUARE).
+SET tel_div 1
+SET sen_div 25
+WHEEL PI
+MODE SQUARE
+CTRL PID
+@place
+START
+@wait
+@sleep 500
+CTRL LYAPUNOV
+@place
+START
+@wait
+@sleep 500
+CTRL POLAR
+@place
+START
+@wait
+@sleep 500
+CTRL SMC
+@place
+START
+@wait
+@sleep 500
+CTRL FUZZY
+@place
+START
+@wait
+@sleep 500

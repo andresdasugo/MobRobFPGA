@@ -1,0 +1,464 @@
+[
+ {
+  "name": "wheel_r",
+  "default": 0.03,
+  "min": 0.005,
+  "max": 0.5,
+  "help": "radio de rueda [m]"
+ },
+ {
+  "name": "ticks_rev",
+  "default": 343.0,
+  "min": 1.0,
+  "max": 100000.0,
+  "help": "pulsos de encoder por vuelta (x4)"
+ },
+ {
+  "name": "track_eff",
+  "default": 0.372,
+  "min": 0.05,
+  "max": 2.0,
+  "help": "separacion efectiva de orugas [m]"
+ },
+ {
+  "name": "v_max",
+  "default": 0.25,
+  "min": 0.0,
+  "max": 2.0,
+  "help": "velocidad lineal maxima [m/s]"
+ },
+ {
+  "name": "w_max",
+  "default": 1.2,
+  "min": 0.0,
+  "max": 10.0,
+  "help": "velocidad angular maxima [rad/s]"
+ },
+ {
+  "name": "acc_v",
+  "default": 0.5,
+  "min": 0.01,
+  "max": 20.0,
+  "help": "aceleracion lineal maxima [m/s2]"
+ },
+ {
+  "name": "acc_w",
+  "default": 4.0,
+  "min": 0.01,
+  "max": 100.0,
+  "help": "aceleracion angular maxima [rad/s2]"
+ },
+ {
+  "name": "goal_x",
+  "default": 1.0,
+  "min": -100.0,
+  "max": 100.0,
+  "help": "objetivo x [m]"
+ },
+ {
+  "name": "goal_y",
+  "default": 1.0,
+  "min": -100.0,
+  "max": 100.0,
+  "help": "objetivo y [m]"
+ },
+ {
+  "name": "goal_th",
+  "default": 90.0,
+  "min": -360.0,
+  "max": 360.0,
+  "help": "objetivo theta [grados]"
+ },
+ {
+  "name": "goal_r",
+  "default": 0.04,
+  "min": 0.005,
+  "max": 1.0,
+  "help": "radio de llegada final [m]"
+ },
+ {
+  "name": "wp_r",
+  "default": 0.1,
+  "min": 0.01,
+  "max": 2.0,
+  "help": "radio de paso por waypoint [m]"
+ },
+ {
+  "name": "ang_tol",
+  "default": 0.06,
+  "min": 0.005,
+  "max": 1.0,
+  "help": "tolerancia de orientacion [rad]"
+ },
+ {
+  "name": "final_kp",
+  "default": 1.5,
+  "min": 0.0,
+  "max": 20.0,
+  "help": "ganancia orientacion final [1/s]"
+ },
+ {
+  "name": "final_wmin",
+  "default": 0.6,
+  "min": 0.0,
+  "max": 5.0,
+  "help": "w minima orientacion final [rad/s]"
+ },
+ {
+  "name": "square",
+  "default": 1.0,
+  "min": 0.1,
+  "max": 20.0,
+  "help": "lado del cuadrado [m]"
+ },
+ {
+  "name": "timeout",
+  "default": 90.0,
+  "min": 1.0,
+  "max": 3600.0,
+  "help": "duracion maxima experimento [s]"
+ },
+ {
+  "name": "pid_kp",
+  "default": 2.0,
+  "min": 0.0,
+  "max": 50.0,
+  "help": "PID: ganancia proporcional"
+ },
+ {
+  "name": "pid_ki",
+  "default": 0.1,
+  "min": 0.0,
+  "max": 50.0,
+  "help": "PID: ganancia integral"
+ },
+ {
+  "name": "pid_kd",
+  "default": 0.1,
+  "min": 0.0,
+  "max": 50.0,
+  "help": "PID: ganancia derivativa"
+ },
+ {
+  "name": "pid_tau",
+  "default": 0.1,
+  "min": 0.0,
+  "max": 5.0,
+  "help": "PID: filtro del derivativo [s]"
+ },
+ {
+  "name": "pid_kv",
+  "default": 0.6,
+  "min": 0.0,
+  "max": 10.0,
+  "help": "PID: v = kv*distancia [1/s]"
+ },
+ {
+  "name": "pid_turn",
+  "default": 0.8,
+  "min": 0.0,
+  "max": 3.2,
+  "help": "PID: giro en el sitio si |alfa|> [rad]"
+ },
+ {
+  "name": "ly_gamma",
+  "default": 0.6,
+  "min": 0.0,
+  "max": 20.0,
+  "help": "Lyapunov: gamma"
+ },
+ {
+  "name": "ly_k",
+  "default": 1.8,
+  "min": 0.0,
+  "max": 50.0,
+  "help": "Lyapunov: k"
+ },
+ {
+  "name": "ly_h",
+  "default": 1.5,
+  "min": 0.0,
+  "max": 50.0,
+  "help": "Lyapunov: h"
+ },
+ {
+  "name": "po_krho",
+  "default": 0.5,
+  "min": 0.0,
+  "max": 20.0,
+  "help": "Polar: k_rho"
+ },
+ {
+  "name": "po_kalpha",
+  "default": 1.6,
+  "min": 0.0,
+  "max": 50.0,
+  "help": "Polar: k_alpha"
+ },
+ {
+  "name": "po_kbeta",
+  "default": -0.5,
+  "min": -50.0,
+  "max": 0.0,
+  "help": "Polar: k_beta (negativa)"
+ },
+ {
+  "name": "po_reverse",
+  "default": 1.0,
+  "min": 0.0,
+  "max": 1.0,
+  "help": "Polar: 1 = permite marcha atras"
+ },
+ {
+  "name": "smc_eta_w",
+  "default": 0.6,
+  "min": 0.0,
+  "max": 10.0,
+  "help": "SMC: ganancia conmutacion angular"
+ },
+ {
+  "name": "smc_k_w",
+  "default": 1.2,
+  "min": 0.0,
+  "max": 50.0,
+  "help": "SMC: ganancia proporcional angular"
+ },
+ {
+  "name": "smc_phi_w",
+  "default": 0.15,
+  "min": 0.001,
+  "max": 3.0,
+  "help": "SMC: capa limite angular [rad]"
+ },
+ {
+  "name": "smc_eta_v",
+  "default": 0.08,
+  "min": 0.0,
+  "max": 2.0,
+  "help": "SMC: ganancia conmutacion lineal"
+ },
+ {
+  "name": "smc_k_v",
+  "default": 0.5,
+  "min": 0.0,
+  "max": 20.0,
+  "help": "SMC: ganancia proporcional lineal"
+ },
+ {
+  "name": "smc_phi_v",
+  "default": 0.05,
+  "min": 0.001,
+  "max": 2.0,
+  "help": "SMC: capa limite lineal [m]"
+ },
+ {
+  "name": "smc_rho_min",
+  "default": 0.1,
+  "min": 0.01,
+  "max": 2.0,
+  "help": "SMC: distancia minima termino equiv. [m]"
+ },
+ {
+  "name": "fz_rho_mid",
+  "default": 0.3,
+  "min": 0.01,
+  "max": 10.0,
+  "help": "Difuso: distancia media [m]"
+ },
+ {
+  "name": "fz_rho_far",
+  "default": 0.8,
+  "min": 0.02,
+  "max": 20.0,
+  "help": "Difuso: distancia lejana [m]"
+ },
+ {
+  "name": "fz_alpha_s",
+  "default": 0.52,
+  "min": 0.01,
+  "max": 3.0,
+  "help": "Difuso: angulo pequeno [rad]"
+ },
+ {
+  "name": "fz_alpha_b",
+  "default": 1.57,
+  "min": 0.02,
+  "max": 3.14,
+  "help": "Difuso: angulo grande [rad]"
+ },
+ {
+  "name": "wh_kp",
+  "default": 250.0,
+  "min": 0.0,
+  "max": 10000.0,
+  "help": "rueda: Kp [PWM/(m/s)]"
+ },
+ {
+  "name": "wh_ki",
+  "default": 800.0,
+  "min": 0.0,
+  "max": 100000.0,
+  "help": "rueda: Ki [PWM/(m)]"
+ },
+ {
+  "name": "wh_ff_gain",
+  "default": 375.0,
+  "min": 0.0,
+  "max": 10000.0,
+  "help": "rueda: feedforward [PWM/(m/s)]"
+ },
+ {
+  "name": "wh_ff_off",
+  "default": 35.0,
+  "min": 0.0,
+  "max": 255.0,
+  "help": "rueda: PWM minimo (zona muerta)"
+ },
+ {
+  "name": "wh_vmax",
+  "default": 0.4,
+  "min": 0.01,
+  "max": 5.0,
+  "help": "rueda: velocidad maxima de oruga [m/s]"
+ },
+ {
+  "name": "wh_vmin",
+  "default": 0.01,
+  "min": 0.0,
+  "max": 0.5,
+  "help": "rueda: referencia minima [m/s]"
+ },
+ {
+  "name": "wh_lpf",
+  "default": 0.6,
+  "min": 0.01,
+  "max": 1.0,
+  "help": "rueda: filtro velocidad medida (0-1]"
+ },
+ {
+  "name": "wh_slew",
+  "default": 60.0,
+  "min": 1.0,
+  "max": 255.0,
+  "help": "rueda: cambio maximo de PWM por periodo"
+ },
+ {
+  "name": "wh_tref",
+  "default": 0.2,
+  "min": 0.0,
+  "max": 2.0,
+  "help": "rueda: constante del modelo de referencia [s]"
+ },
+ {
+  "name": "safe_on",
+  "default": 1.0,
+  "min": 0.0,
+  "max": 1.0,
+  "help": "1 = parada por obstaculo activa"
+ },
+ {
+  "name": "safe_mm",
+  "default": 200.0,
+  "min": 0.0,
+  "max": 5000.0,
+  "help": "distancia de parada [mm]"
+ },
+ {
+  "name": "safe_fmask",
+  "default": 1.0,
+  "min": 0.0,
+  "max": 255.0,
+  "help": "mascara sensores frontales"
+ },
+ {
+  "name": "safe_rmask",
+  "default": 16.0,
+  "min": 0.0,
+  "max": 255.0,
+  "help": "mascara sensores traseros"
+ },
+ {
+  "name": "bump_g",
+  "default": 0.8,
+  "min": 0.05,
+  "max": 16.0,
+  "help": "umbral de choque [g]"
+ },
+ {
+  "name": "man_timeout",
+  "default": 500.0,
+  "min": 50.0,
+  "max": 10000.0,
+  "help": "MANUAL: parada sin comandos [ms]"
+ },
+ {
+  "name": "vbat_mon",
+  "default": 0.0,
+  "min": 0.0,
+  "max": 1.0,
+  "help": "1 = vigilar bateria (ADC)"
+ },
+ {
+  "name": "vbat_low",
+  "default": 6.6,
+  "min": 0.0,
+  "max": 60.0,
+  "help": "umbral de bateria baja [V]"
+ },
+ {
+  "name": "cur_mon",
+  "default": 0.0,
+  "min": 0.0,
+  "max": 1.0,
+  "help": "1 = medir corriente/energia (ADC)"
+ },
+ {
+  "name": "tel_div",
+  "default": 2.0,
+  "min": 1.0,
+  "max": 1000.0,
+  "help": "$TEL cada N periodos de control"
+ },
+ {
+  "name": "sen_div",
+  "default": 10.0,
+  "min": 0.0,
+  "max": 1000.0,
+  "help": "$SEN cada N periodos supervisor (0=off)"
+ },
+ {
+  "name": "tel_fmt",
+  "default": 0.0,
+  "min": 0.0,
+  "max": 1.0,
+  "help": "0 = CSV, 1 = JSON heredado"
+ },
+ {
+  "name": "id_step_s",
+  "default": 1.5,
+  "min": 0.2,
+  "max": 30.0,
+  "help": "IDENT: duracion escalon [s]"
+ },
+ {
+  "name": "id_pwm_max",
+  "default": 240.0,
+  "min": 10.0,
+  "max": 255.0,
+  "help": "IDENT: PWM maximo"
+ },
+ {
+  "name": "wt_step_s",
+  "default": 2.0,
+  "min": 0.2,
+  "max": 30.0,
+  "help": "WHEEL: duracion escalon [s]"
+ },
+ {
+  "name": "wt_vmax",
+  "default": 0.3,
+  "min": 0.01,
+  "max": 2.0,
+  "help": "WHEEL: velocidad maxima [m/s]"
+ }
+]

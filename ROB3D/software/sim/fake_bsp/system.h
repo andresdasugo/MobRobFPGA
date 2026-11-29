@@ -1,0 +1,53 @@
+/* system.h SINTETICO: solo para check_firmware.sh (verificacion de sintaxis en PC).
+   El verdadero lo genera el BSP de Nios II a partir de System.sopcinfo. */
+#ifndef __SYSTEM_H_
+#define __SYSTEM_H_
+#define ALT_LEGACY_INTERRUPT_API_PRESENT
+#define ALT_CPU_NAME "CPU"
+#define NIOS2_NIRQ 32
+#define ALT_IRQ_BASE NULL
+#define NIOS2_DCACHE_LINE_SIZE 32
+#define NIOS2_ICACHE_LINE_SIZE 32
+#define NIOS2_DCACHE_SIZE 2048
+#define NIOS2_ICACHE_SIZE 4096
+#define ALT_CPU_FREQ 100000000
+#define SYSTEM_BUS_WIDTH 32
+#define SYS_TIMER_BASE 0x4002000
+#define SYS_TIMER_IRQ 1
+#define SYS_TIMER_FREQ 100000000
+#define SYS_TIMER_TICKS_PER_SEC 1000
+#define LED_BASE 0x04002260
+#define SW_BASE 0x04002250
+#define KEY_BASE 0x04002240
+#define KEY_IRQ 3
+#define MOTORES_BASE 0x04002200
+#define PWM1_BASE 0x040021f0
+#define PWM2_BASE 0x040021e0
+#define GPS_BASE 0x04002140
+#define GPS_IRQ 5
+#define XBEE_BASE 0x04002120
+#define XBEE_IRQ 6
+#define XBEE_NAME "/dev/XBEE"
+#define DIST1_BASE 0x04002100
+#define DIST1_IRQ 7
+#define DIST2_BASE 0x040020e0
+#define DIST2_IRQ 8
+#define DIST3_BASE 0x040020c0
+#define DIST3_IRQ 9
+#define DIST4_BASE 0x040020a0
+#define DIST4_IRQ 10
+#define DIST5_BASE 0x04002080
+#define DIST5_IRQ 11
+#define DIST6_BASE 0x04002060
+#define DIST6_IRQ 12
+#define DIST7_BASE 0x04002040
+#define DIST7_IRQ 13
+#define DIST8_BASE 0x04002020
+#define DIST8_IRQ 14
+#define ADC_DE0_BASE 0x04002300
+#define ADC_DE0_NAME "/dev/ADC_DE0"
+#define ACELEROMETRO_SPI_BASE 0x04002310
+#define ACELEROMETRO_SPI_NAME "/dev/ACELEROMETRO_SPI"
+#define ENCODER_READING_BASE 0x04002320
+#define ENCODER_READING_IRQ 18
+#endif

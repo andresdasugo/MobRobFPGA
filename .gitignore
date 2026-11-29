@@ -360,3 +360,12 @@ ROB3D/PLLJ_PLLSPE_INFO.txt
 ROB3D/software/.metadata/.mylyn/.repositories.xml.zip
 ROB3D/System.bsf
 ROB3D/System.cmp
+# --- v2.0: simulador, herramientas y documentacion ---
+ROB3D/software/sim/rover_sim
+ROB3D/software/sim/unit_tests
+ROB3D/software/sim/*.exe
+__pycache__/
+*.pyc
+ROB3D/docs/_analisis_tmp/
+ROB3D/software/tools/registros/
+ROB3D/software/tools/analisis/

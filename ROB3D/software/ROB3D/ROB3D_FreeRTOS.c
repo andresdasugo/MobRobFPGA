@@ -4,124 +4,99 @@
  */
 
 /*
-* [File Name]     Rover5_FreeRTOS.c
-* [Platform]      DE0-Nano
-* [Project]       MobRobFPGA/ROB3D & FreeRTOS
-* [Version]       1.3
-* [Author]        Andres David Suarez Gomez
-* [Date]          13/04/2023
-* [Language]      'C'
-* [History]       1.0 - Full migration of the C Project to FreeRTOS
-*				  1.1 - Implementation of PID and Lyapunov pose controller
-*				  1.2 - Development of an IP core for encoder reading
-*				  1.3 - Implementation of communication using XBee boards
-*/
+ * =====================================================================================
+ *  ARCHIVO      : ROB3D_FreeRTOS.c
+ *  PLATAFORMA   : Terasic DE0-Nano (Cyclone IV E) + procesador Nios II/f a 100 MHz
+ *  PROYECTO     : MobRobFPGA / ROB3D  con FreeRTOS 10.3
+ *  VERSION      : 2.0
+ *  AUTORES      : Andres David Suarez Gomez (v1.0 - v1.3, 2020-2023)
+ *                 Reestructuracion v2.0 (2026): controladores, sensores y registro.
+ *  HISTORIAL    : 1.0 - Migracion completa del proyecto C a FreeRTOS
+ *                 1.1 - Controlador PID y de Lyapunov
+ *                 1.2 - IP core para lectura de encoders
+ *                 1.3 - Comunicacion con XBee
+ *                 2.0 - 5 controladores de pose + 2 de rueda, todos los sensores
+ *                       (ultrasonido, acelerometro, ADC, GPS), registro de datos completo,
+ *                       comandos por radio, simulador de PC y pruebas unitarias.
+ *
+ *  DESCRIPCION  : Punto de entrada del programa. main() hace SOLO esto:
+ *                   1. Carga los parametros por defecto.
+ *                   2. Inicializa el hardware y los modulos (motores apagados primero).
+ *                   3. Crea las cuatro tareas.
+ *                   4. Arranca el planificador de FreeRTOS (no retorna).
+ *                 Todo el trabajo posterior lo hacen las tareas (ver rover_task.h).
+ * =====================================================================================
+ */
 
-/*---------------------------------------INCLUDES---------------------------------------*/
-
-/* Standard includes. */
+/* Cabeceras estandar */
 #include <stddef.h>
 #include <stdio.h>
-#include <string.h>
-#include <alt_types.h>
-#include <math.h> 			// for the math functions
-#include <stdint.h>			// for the uint types
 
+/* Cabeceras del sistema (BSP generado por Nios II SBT a partir de Qsys) */
+#include "system.h"
 
-/* System specific includes. */
-#include "io.h"				// for reading or writing to I/O
-#include "system.h"			// for the configuration and register of the QSYS system
-#include "sys/alt_irq.h"
-#include "altera_avalon_uart.h"
-#include "altera_up_avalon_de0_nano_adc.h"
-#include "altera_up_avalon_accelerometer_spi.h"
-#include "altera_avalon_pio_regs.h"
-#include "altera_avalon_timer_regs.h"
-#include "altera_avalon_uart_regs.h"
-
-/* Scheduler includes. */
+/* Planificador */
 #include "FreeRTOS.h"
 #include "task.h"
-#include "queue.h"
 
-/*--- Nik START ---*/
-#include "rover_comm.h"
+/* Modulos del robot */
+#include "rover_config.h"
 #include "rover_task.h"
-/*--- Nik END ---*/
+#include "rover_params.h"
+#include "rover_hw.h"
+#include "rover_comm.h"
 #include "rover_sensing.h"
+#include "rover_logger.h"
 #include "rover_control.h"
+#include "rover_supervisor.h"
 
-/*---------------------------------------DEFINES----------------------------------------*/
+void vApplicationStackOverflowHook(TaskHandle_t xTask, signed char *pcTaskName);
 
-#define TRUE 	1
-#define FALSE 	0
-
-/* Mobile robot ID */
-#define ROBOT_ID 	"RV0"
-
-/*--------------------------------------------------------------------------------------*/
-
-/*--------------------------------------VARIABLES---------------------------------------*/
-
-
-
-/*--------------------------------------------------------------------------------------*/
-
-/*---------------------------------FUNCTION PROTOTYPES----------------------------------*/
-
-void vApplicationStackOverflowHook( TaskHandle_t xTask, signed char *pcTaskName );
-
-/*--------------------------------------------------------------------------------------*/
-
-/*------------------------------------MAIN FUNCTION-------------------------------------*/
-int main( void )
+/* Crea una tarea e informa si falla (por falta de memoria). */
+static void create_task(TaskFunction_t fn, const char *name, uint16_t stack_words, UBaseType_t prio)
 {
-
-	// create Communication task
-	//   Name:  let´s name the tasks RoverTask___
-	//   Stack: let's start with 128 kWords (i.e. 512 kB, since word is 32-bit wide)
-	//   Prio:  keep prio low, let's rise prio only for very hard real time tasks
-
-	/*
-	* Task: 		RoverTaskComm
-	* Description: 	Handles all of the robot communication through XBee
-	* Notes: 		The task stops functioning if I put 128*configMINIMAL_STACK_SIZE
-	*/
-	if (xTaskCreate(RoverTaskComm, "T_comm", 32*configMINIMAL_STACK_SIZE, NULL, TASK_PRIO_LOW, NULL) != pdPASS) {
-		printf("[ERR]: failed to create task T_comm\n");
+	if (xTaskCreate(fn, name, stack_words, NULL, prio, NULL) != pdPASS) {
+		printf("[ERR] no se pudo crear la tarea %s\n", name);
+		Hw_LedsWrite(0xAA);          /* patron de error visible en los LEDs */
 	}
+}
 
-	/*
-	* Task: 		RoverTaskSensing
-	* Description: 	Handles sensor inputs like ultrasonic sensors and LiDaR
-	* Notes: 		The task stops functioning if I put 128*configMINIMAL_STACK_SIZE
-	*/
-	//if (xTaskCreate(RoverTaskSensing, "T_sensing", configMINIMAL_STACK_SIZE, NULL, TASK_PRIO_LOW, NULL) != pdPASS) {
-	//		printf("[ERR]: failed to create task T_sensing\n");
-	//}
+int main(void)
+{
+	/* ---- 1. Parametros ---- */
+	Params_LoadDefaults();
 
-	/*
-	* Task: 		RoverTaskControl
-	* Description: 	Controls the motion of the robot
-	* Notes: 		The task stops functioning if I put 128*configMINIMAL_STACK_SIZE
-	*/
-	if (xTaskCreate(RoverTaskControl, "T_control", 32*configMINIMAL_STACK_SIZE, NULL, TASK_PRIO_HIGH, NULL) != pdPASS) {
-		printf("[ERR]: failed to create task T_control\n");
-	}
+	/* ---- 2. Hardware y modulos (ANTES del planificador: las interrupciones registradas
+	 *         aqui se habilitan globalmente cuando arranca FreeRTOS) ---- */
+	Hw_Init();             /* motores apagados, LEDs, pulsadores, encoders a cero */
+	Comm_Init();           /* colas de radio                                        */
+	Sensing_Init();        /* UART de sensores, acelerometro, ADC                   */
+	Log_Init();
+	Control_Init();
+	Supervisor_Init();     /* lee los switches y aplica la seleccion inicial        */
+	Log_Boot();            /* "$BOOT,..." queda en cola y sale al arrancar T_comm    */
 
-    /* Finally start the scheduler. */
+	/* ---- 3. Tareas ---- */
+	create_task(RoverTaskControl,    "T_ctrl", TASK_STACK_CONTROL,    TASK_PRIO_HIGH);
+	create_task(RoverTaskSensing,    "T_sens", TASK_STACK_SENSING,    TASK_PRIO_MID);
+	create_task(RoverTaskSupervisor, "T_supv", TASK_STACK_SUPERVISOR, TASK_PRIO_LOW);
+	create_task(RoverTaskComm,       "T_comm", TASK_STACK_COMM,       TASK_PRIO_LOW);
+
+	/* ---- 4. Arrancar el planificador ---- */
 	vTaskStartScheduler();
 
-	/* Will only reach here if there is insufficient heap available to start the scheduler. */
-	for( ;; );
+	/* Solo se llega aqui si no hubo memoria para crear la tarea ociosa. */
+	Hw_MotorsStop();
+	for (;;) { }
 }
-/*--------------------------------------------------------------------------------------*/
 
-/*--------------------------------------FUNCTIONS---------------------------------------*/
-
-void vApplicationStackOverflowHook( TaskHandle_t xTask, signed char *pcTaskName )
+/* FreeRTOS llama a esta funcion si detecta que una tarea desbordo su pila
+ * (configCHECK_FOR_STACK_OVERFLOW = 2). Se detienen los motores por seguridad. */
+void vApplicationStackOverflowHook(TaskHandle_t xTask, signed char *pcTaskName)
 {
-	printf("Task %s STACK OVERFLOW\n", pcTaskName);
+	(void)xTask;
+	Hw_MotorsStop();
+	Hw_LedsWrite(0xF0);
+	printf("Tarea %s: DESBORDE DE PILA\n", pcTaskName);
+	for (;;) { }
 }
-
-/*--------------------------------------------------------------------------------------*/

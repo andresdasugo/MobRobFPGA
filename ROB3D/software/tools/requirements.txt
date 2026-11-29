@@ -1,0 +1,4 @@
+# Herramientas de PC del robot ROB3D:   pip install -r requirements.txt
+pyserial>=3.5
+numpy>=1.20
+matplotlib>=3.4

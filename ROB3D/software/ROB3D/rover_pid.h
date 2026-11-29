@@ -1,66 +1,59 @@
+/*
+ * =====================================================================================
+ *  ARCHIVO      : rover_pid.h
+ *  DESCRIPCION  : Controlador PID discreto generico (proporcional-integral-derivativo).
+ *
+ *  Se usa en dos lugares:
+ *    1. Controlador de pose PID: corrige el error de orientacion hacia el objetivo.
+ *    2. Lazo de velocidad de cada oruga (modo PI, con Kd = 0).
+ *
+ *  ECUACIONES (tiempo discreto, periodo T):
+ *     e[k]  = error (lo calcula quien llama; para angulos ya debe venir normalizado)
+ *     P[k]  = Kp * e[k]
+ *     I[k]  = I[k-1] + Ki * T * (e[k] + e[k-1]) / 2          (regla trapezoidal)
+ *     D[k]  = (2*Kd*(e[k]-e[k-1]) + (2*tau - T)*D[k-1]) / (2*tau + T)
+ *             (derivada con filtro paso bajo de constante tau, discretizada por Tustin)
+ *     u[k]  = sat( P + I + D , [out_min, out_max] )
+ *  ANTI-WINDUP: el integrador se recorta dinamicamente para que P + I nunca supere los
+ *  limites de salida (evita que el integrador "se cargue" mientras el actuador esta
+ *  saturado, lo que provocaria grandes sobrepicos).
+ *
+ *  CAMBIOS respecto a la version original:
+ *    - El error se recibe ya calculado: para angulos el llamador usa wrap_angle(), y la
+ *      derivada tambien se calcula sobre ese error, evitando el salto de 2*pi que producia
+ *      la derivada sobre la medicion cuando el angulo cruzaba +-180 grados.
+ *    - Las ganancias viven fuera de la estructura (en g_params) para poder cambiarlas
+ *      en caliente; la estructura solo guarda la "memoria" del controlador.
+ *    - Se elimino SimplePIDControl() (duplicaba funcionalidad, sin limites ni anti-windup).
+ *  Modulo PORTABLE.
+ * =====================================================================================
+ */
 #ifndef ROVER_PID_H_
 #define ROVER_PID_H_
 
-#include <stdint.h>
 #include <stdbool.h>
 
-/*------------------------------------PUBLIC TYPES--------------------------------------*/
-
-// TYPE: rover_PID_const_t
-// Description: structure used to store parameters used for the PID controller
-// Fields:      - Kp: Proportional gain
-//              - Ki: Integral gain
-//              - Kd: Derivative gain
-//              - tau: Derivative low-pass filter time constant
-//              - limMin: Output minimum limit
-//              - limMax: Output maximum limit
-//              - T: Sample time (in seconds)
-//              - integrator: variable used for the integrator
-//              - prevError: previous error
-//              - differentiator: variable used for the differentiator
-//              - prevMeasurement: previous measurement
+/* Ganancias y limites (se pasan en cada llamada). */
 typedef struct {
-	float Kp;
-	float Ki;
-	float Kd;
-	float tau;
-	float limMin;
-	float limMax;
-	float T;
-	/* Controller "memory" --> private variables: do not change them! */
+	float kp;        /* ganancia proporcional                         */
+	float ki;        /* ganancia integral   [1/s]                      */
+	float kd;        /* ganancia derivativa [s]                        */
+	float tau;       /* constante del filtro del derivativo [s]        */
+	float out_min;   /* salida minima                                  */
+	float out_max;   /* salida maxima                                  */
+} rover_pid_gains_t;
+
+/* Memoria interna del PID (NO modificar desde fuera; usar PID_Reset). */
+typedef struct {
 	float integrator;
-	float prevError;			/* Required for integrator */
 	float differentiator;
-	float prevMeasurement;		/* Required for differentiator */
-} rover_PID_const_t;
-/*--------------------------------------------------------------------------------------*/
+	float prev_error;
+	bool  first;         /* true en la primera llamada tras un reset (no deriva) */
+	/* Ultimas componentes, utiles para registrar y depurar */
+	float p, i, d, out;
+} rover_pid_t;
 
-/*---------------------------------FUNCTION PROTOTYPES----------------------------------*/
-// FUNCTION: PIDControl_Init()
-// Description: function to clear the PID controller parameters
-// Parameters:  - pid: Parameters of the PID controller
-// Return:      N/A
-void PIDControl_Init(rover_PID_const_t *pid);
-
-// FUNCTION: PIDControl()
-// Description: function to apply a PID controller
-// Parameters:  - pid: Parameters of the PID controller
-//              - setpoint: Set point for the PID controller
-//              - measurement: Measurement taken by the PID Controller
-//              - error: Difference between the Set Point and the Measurement
-//				- is_angle: Defines if the measurement is an angle (if it is an angle, applies computation to avoid the error going to infinite)
-// Return:      Control signal to be applied
-float PIDControl(rover_PID_const_t *pid, float setpoint, float measurement, float * error, bool is_angle);
-
-// FUNCTION: SimplePIDControl()
-// Description: function to apply a simple PID controller
-// Parameters:  - pid: Parameters of the PID controller
-//              - setpoint: Set point for the PID controller
-//              - measurement: Measurement taken by the PID Controller
-//              - error: Difference between the Set Point and the Measurement
-//				- is_angle: Defines if the measurement is an angle (if it is an angle, applies computation to avoid the error going to infinite)
-// Return:      Control signal to be applied
-float SimplePIDControl (rover_PID_const_t *pid, float setpoint, float measurement, float * error, bool is_angle);
-/*--------------------------------------------------------------------------------------*/
+void  PID_Reset (rover_pid_t *pid);
+float PID_Update(rover_pid_t *pid, const rover_pid_gains_t *g, float error, float dt);
 
 #endif /* ROVER_PID_H_ */

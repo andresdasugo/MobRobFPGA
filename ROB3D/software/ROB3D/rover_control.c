@@ -1,455 +1,550 @@
-#include <stdio.h>
-
-#include "FreeRTOS.h"
-#include "task.h"
-
-#include "rover_task.h"
-#include "rover_comm.h"
-
-#include "rover_pose_controller.h"
-
-#include <math.h> 			// for the math functions
-#include <stdint.h>			// for the uint types
-#include <stdbool.h>		// for the bool types
-
-/* System specific includes. */
-#include "io.h"										// for reading or writing to I/O
-#include "system.h"									// for the configuration and register of the QSYS system
-#include "sys/alt_irq.h"
-#include "altera_up_avalon_de0_nano_adc.h"
-#include "altera_up_avalon_accelerometer_spi.h"
-#include "altera_avalon_pio_regs.h"
-#include "altera_avalon_timer_regs.h"
-
-
-/*---------------------------------------DEFINES----------------------------------------*/
-/* Constants defined by the mobile robot model */
-#define R_WHEEL_ONLY		30						//radius of the wheel in mm
-#define R_TRACKED			117.5					//radius of the belt in mm
-#define N					343						//number of ticks per revolution in the encoder 1000/3
-#define L_WHEEL_SEPARATION	190						//wheel separation in mm
-#define MM_PER_TICK			(2*M_PI*R_WHEEL_ONLY)/N	//mm traveled each tick
-/* Print Status Options */
-#define TELEMETRY_VALUES	0x00
-#define ODOMETRY_VALUES		0x01
-/*--------------------------------------------------------------------------------------*/
-
-/*----------------------------------PUBLIC VARIABLES------------------------------------*/
-
-/*--------------------------------------------------------------------------------------*/
-
-/*---------------------------------PRIVATE VARIABLES------------------------------------*/
-/* FPGA variables */
-unsigned char led_val = 0; //to control de LEDs of the FPGA Board
-unsigned char sw_val = 0; //to get the values of the SWITCHES from the FPGA Board
-/* variable to store theta before the angle */
-float theta_before = 0;
-/*--------------------------------------------------------------------------------------*/
-
-/*-----------------------------------PRIVATE TYPES--------------------------------------*/
-// TYPE: rover_encoders_t
-// Description: structure used to store the average values of the encoders in the robot
-// Fields:      - right: value of the encoders in the right wheel
-//              - left:  value of the encoders in the left wheel
-typedef struct {
-	int8_t right;
-	int8_t left;
-} rover_encoders_t;
-
-// TYPE: rover_PWM_t
-// Description: structure used to send the PWM signals to the wheels
-// Fields:      - right: value of the PWM signal for the right wheel
-//              - left:  value of the PWM signal for the left wheel
-typedef struct {
-	int8_t right;
-	int8_t left;
-} rover_PWM_t;
-
-// TYPE: rover_encoders_raw_t
-// Description: structure used to store the raw values of the four encoders in the robot
-// Fields:      - r1: value of the encoder in the first right wheel 
-//              - r2: value of the encoder in the second right wheel 
-//              - l1: value of the encoder in the first left wheel 
-//              - l2: value of the encoder in the second left wheel 
-typedef struct {
-	int8_t r1;
-	int8_t r2;
-	int8_t l1;
-	int8_t l2;
-} rover_encoders_raw_t;
-
-// TYPE: rover_wheel_velocities_t
-// Description: structure used to send the values of the velocities of each wheel to the robot
-// Fields:      - right: velocity for the right wheels
-//              - left:  velocity for the left wheels
-typedef struct {
-	float right;
-	float left;
-} rover_wheel_velocities_t;
-
-// TYPE: rover_direction_t
-// Description: enumeration used to store the hex values for the dH bridges tha controls the direction of movement of the robot
-// Fields:      - RoverDirection_Forward:	Hex value for the robot to move forward
-//              - RoverDirection_Right:		Hex value for the robot to move right
-//              - RoverDirection_Left:		Hex value for the robot to move left
-//              - RoverDirection_Backwards: Hex value for the robot to move backwards
-typedef enum{
-	RoverDirection_Forward 		= 0x35,
-	RoverDirection_Right 		= 0x36,
-	RoverDirection_Left 		= 0x39,
-	RoverDirection_Backwards 	= 0x3A
-} rover_direction_t;
-/*--------------------------------------------------------------------------------------*/
-
-/*---------------------------------FUNCTION PROTOTYPES----------------------------------*/
-// FUNCTION: SetMobileRobotVelocity()
-// Description: function that sends the PWM signal to the wheels according to the linear and angular velocities required by the motion controller
-// Parameters:  - velocities: linear and angular velocities of the robot needed for the robot
-//              - wheel_velocities: velocity of the wheels according to the needed linear and angular velocities
-//              - measured_wheel_velocities: wheel velocities measured by the UpdatedOdometry() function
-//              - direction: direction needed for the robot movement
-//              - PWM: PWM value to send to the wheels
-//              - pid_left_wheel: PID parameters for the PID controller in the left wheel
-//              - pid_right_wheel: PID parameters for the PID controller in the right wheel
-// Return:      N/A
-void SetMobileRobotVelocity(rover_velocities_t * velocities, rover_wheel_velocities_t * wheel_velocities, rover_wheel_velocities_t * measured_wheel_velocities, rover_direction_t * direction, rover_PWM_t * PWM, rover_PID_const_t pid_left_wheel, rover_PID_const_t pid_right_wheel);
-
-// FUNCTION: UpdateOdometry()
-// Description: function to compute the pose (x, y, theta) of the robot according to the encoder data
-// Parameters:  - pose: x, y, theta pose of the robot according to the encoder data
-//              - delta_enc: change in the value of the encoders
-//              - enc_raw: raw data from the encoders in the wheel of the robot
-//              - measured_wheel_velocities: velocities of the wheels according to the encoder data
-// Return:      N/A
-void UpdateOdometry(rover_pose_t * pose, rover_encoders_t * delta_enc, rover_encoders_raw_t * enc_raw, rover_wheel_velocities_t * measured_wheel_velocities);
-
-// FUNCTION: irqkey()
-// Description: function to define the interruptions of the FPGA board buttons
-// Parameters:  - context: context of the interruption
-//              - id: id of the interruption
-// Return:      N/A
-static void irqkey (void * context, alt_u32 id);
-
-// FUNCTION: PrintStatus()
-// Description: function to send a message over the RF channel to a specific recipient with information of current status of the robot
-// Parameters:  - opt_to_print: the kind of information to be sended
-//              - pose: current pose of the robot
-//              - pose_error: current error in the pose of the robot with respect of the controller
-//              - enc: raw value of the encoders
-//              - velocities: linear and angular velocities of the robot needed for the robot
-//              - wheel_velocities: velocity of the wheels according to the needed linear and angular velocities
-// Return:      N/A
-void PrintStatus (uint8_t opt_to_print, rover_pose_t * pose, rover_pose_t * pose_error, rover_encoders_raw_t * enc, rover_velocities_t * velocities, rover_wheel_velocities_t * wheel_velocities);
-/*--------------------------------------------------------------------------------------*/
-
-/*----------------------------------PUBLIC FUNCTIONS------------------------------------*/
-// FUNCTION: RoverTaskControl()
-// Description: main task of the control module.
-void RoverTaskControl(void *pvParameters)
-{
-	uint8_t msg_period = 0;
-
-	TickType_t last_wakeup_time = 0;
-
-	// Initialize the last_wakeup_time variable with the current time.
-	last_wakeup_time = xTaskGetTickCount();
-
-	rover_pose_control_params_t params;
-
-	/* command reception variables */ 
-	comm_receiver_t cmd_receiver	= NULL;
-	char * command_str				= NULL;
-
-	//printf("Robot ID = 0 - ADSG 2\n");
-
-	/* Set the initial robot position (x, y, theta) */
-	rover_pose_t pose = {0, 0, 0};
-
-	/* Set the robot goal pose (x_d, y_d, theta_d) */
-	rover_pose_t desired_pose = {1000, 1000, M_PI_2};
-
-	/* rover pose error (output from the controller) */
-	rover_pose_t pose_error;
-
-	/* Initialise PID pose controller */
-						   // Kp , Ki , Kd , Tau , Lim_min, Lim_Max, Tm
-	rover_PID_const_t pid = { 20 , 0  , 0  , 0.01,      0 ,    100 , 0.1};
-								// set_linear_velocity, radius_to_stop, pid
-	rover_pid_params_t pid_pose = {500, 20, pid};
-	params.pid = &pid_pose;
-	PoseController_Init(RoverPoseControl_PID, &params);
-	bool is_desired_pose = true;
-
-	/* Initialise Lyapunov controller */
-	//rover_lyapunov_const_t lyapunov = {1, 1, 1, 1};
-	//params.lyapunov = &lyapunov;
-	//PoseController_Init(RoverPoseControl_Lyapunov, &params);
-
-	/* Set the constants for the Lyapunov Control function (K1, K2, Q1, Q2) */
-	//rover_lyapunov_const_t lyapunov_const = {0.5, 0.5, 0, 0.5};
-
-	/* Initialize the direction of the robots motion */
-	rover_direction_t direction = RoverDirection_Forward;
-
-	/* Initialize the linear and angular velocities */
-	rover_velocities_t velocities = {100*R_WHEEL_ONLY, 0};
-
-	/* Initialize the wheel velocities */
-	rover_wheel_velocities_t wheel_velocities = {0};
-
-	/* Initialize the measured wheel velocities */
-	rover_wheel_velocities_t measured_wheel_velocities = {0};
-
-	/* Initialize the wheel PWMs */
-	rover_PWM_t PWM = {0};
-
-	/* Initialize PID constants for wheel velocity control */
-	   	   	   	   	   	   	   	   	   // Kp , Ki , Kd , Tau , Lim_min, Lim_Max, Tm
-	rover_PID_const_t pid_right_wheel = { 20 , 0  , 0  , 0.01,      0 ,    255 , 0.1};
-						   	   	   	   // Kp , Ki , Kd , Tau , Lim_min, Lim_Max, Tm
-	rover_PID_const_t pid_left_wheel  = { 20 , 0  , 0  , 0.01,      0 ,    255 , 0.1};
-
-	/* Create a variable that holds the cumulative variation of the encoders averaged on the two wheels */
-	rover_encoders_t delta_enc = {0};
-	/* ... and also the raw values for each encoder */
-	rover_encoders_raw_t enc_raw = {0};
-
-	/* Register the FPGA Key interrupt service routine */
-	IOWR_ALTERA_AVALON_PIO_IRQ_MASK(KEY_BASE, 0x3);				//KEY FPGA
-	IOWR_ALTERA_AVALON_PIO_EDGE_CAP(KEY_BASE, 0x0);
-	alt_irq_register( KEY_IRQ, NULL,(void*)irqkey );
-
-
-	/* Register listener for commands */ 
-	cmd_receiver = RoverRegisterMsgReceiver();
-
-	/* Runs continuously */
-	while(1){
-
-		//printf("T_control RUNNING\n");
-
-		/* check if there is a new command */ 
-		/*if (RoverGetMsg(cmd_receiver, &command_str) > 0) {
-			printf("New COMMAND received: %s\n", command_str);
-			RoverReleaseMsg(command_str);
-		}*/
-
-		/* Compute the pose of the robot according to the encoder values*/
-		UpdateOdometry(&pose, &delta_enc, &enc_raw, &measured_wheel_velocities);
-
-		/* Run the controller algorithm until the robot is in the desired pose*/
-		//is_desired_pose = PoseController_Run(RoverPoseControl_PID, &params, &pose, &desired_pose, &pose_error, &velocities);
-		/*if(is_desired_pose){
-			// There is a new command?
-			// Compute new pose
-			// Start again - is_desired_pose = false;
-		}else{
-			// Set the desired control function
-			is_desired_pose = PoseController_Run(RoverPoseControl_PID, &params, &pose, &desired_pose, &pose_error, &velocities);
-		}
-	 	*/
-
-	 	/* Set the velocities of the wheels according to the motion controller*/
-		//SetMobileRobotVelocity(&velocities, &wheel_velocities, &measured_wheel_velocities, &direction, &PWM, pid_left_wheel, pid_right_wheel);
-
-		/* Define an specific direction and PWM values for the robot */
-		IOWR(MOTORES_BASE,0,RoverDirection_Forward);
-		IOWR(PWM2_BASE,0,100); //PWM2 -> Left  wheel
-		IOWR(PWM1_BASE,0,250); //PWM1 -> Right wheel
-
-		/* Wait for 10 control periods to send a message */
-		if (msg_period == 5){
-			PrintStatus(ODOMETRY_VALUES, &pose, &pose_error, &enc_raw, &velocities, &wheel_velocities);
-			msg_period = 0;
-		}
-		++msg_period;
-
-		/* Wait for the next cycle. */
-		vTaskDelayUntil( &last_wakeup_time, TASK_MS_2_TICKS(RoverTaskControl_PERIOD));
-
-	}
-
-}
-/*--------------------------------------------------------------------------------------*/
-
-/*---------------------------------PRIVATE FUNCTIONS------------------------------------*/
-// FUNCTION: SetMobileRobotVelocity()
-// Description: function that sends the PWM signal to the wheels according to the linear and angular velocities required by the motion controller
-void SetMobileRobotVelocity(rover_velocities_t * velocities, rover_wheel_velocities_t * wheel_velocities, rover_wheel_velocities_t * measured_wheel_velocities, rover_direction_t * direction, rover_PWM_t * PWM, rover_PID_const_t pid_left_wheel, rover_PID_const_t pid_right_wheel){
-
-	/* Compute the wheel velocities according to the robot model and the desired linear and angular velocities*/
-	wheel_velocities->left  = (((2*(velocities->v)) - (velocities->w*L_WHEEL_SEPARATION))/(2*R_WHEEL_ONLY));
-	wheel_velocities->right = (((2*(velocities->v)) + (velocities->w*L_WHEEL_SEPARATION))/(2*R_WHEEL_ONLY));
-
-	/* Compute the robot direction according to the wheel velocities */
-	if (wheel_velocities->left >= 0 && wheel_velocities->right >= 0){
-		*direction = RoverDirection_Forward;
-	} else if (wheel_velocities->left <= 0 && wheel_velocities->right <= 0){
-		wheel_velocities->left = fabs(wheel_velocities->left);
-		wheel_velocities->right = fabs(wheel_velocities->right);
-		*direction = RoverDirection_Backwards;
-	} else if (wheel_velocities->left >= 0 && wheel_velocities->right <= 0){
-		wheel_velocities->right = fabs(wheel_velocities->right);
-		*direction = RoverDirection_Right;
-	} else if (wheel_velocities->left <= 0 && wheel_velocities->right >= 0){
-		wheel_velocities->left = fabs(wheel_velocities->left);
-		*direction = RoverDirection_Left;
-	} else {
-		*direction = RoverDirection_Forward;
-	}
-
-	/* Use a PID controller to compute the PWM values of the wheels*/
-	//velocities->w = PIDControl(&(params->pid_const), desired_pose->theta, pose->theta, &angle_error, is_angle);
-	PWM->right = PIDControl(&pid_right_wheel, wheel_velocities->right, measured_wheel_velocities->right, 0, false);
-	PWM->left  = PIDControl(&pid_left_wheel,  wheel_velocities->left,  measured_wheel_velocities->left,  0, false);
-
-	/* Use an open loop controller to compute the PWM values of the wheels*/
-	/* These equations take into account the differences in wheel velocities */
-	/*if (wheel_velocities->right <= 170){
-		PWM->right = 0;
-	} else if (wheel_velocities->right > 170 && wheel_velocities->right <= 320){
-		PWM->right = (0.327 * wheel_velocities->right) + 53.25;
-	} else if (wheel_velocities->right > 320){
-		PWM->right = 160;
-	} else {
-		PWM->right = 0;
-	}
-
-	if (wheel_velocities->left <= 170){
-		PWM->left = 0;
-	} else if (wheel_velocities->left > 170 && wheel_velocities->left <= 320){
-		PWM->left = (0.4444 * wheel_velocities->left) + 5.9675;
-	} else if (wheel_velocities->left > 320){
-		PWM->left = 150;
-	} else {
-		PWM->left = 0;
-	}
-	*/
-	/*
-	 * These equations are assuming both wheels have the same velocities with the same PWM values
-	 */
-	/*
-	if (wheel_velocities->right <= 140){
-		PWM->right = 0;
-	} else if (wheel_velocities->right > 140 && wheel_velocities->right <= 180){
-		PWM->right = (0.7296 * wheel_velocities->right) - 21.009;
-	} else if (wheel_velocities->right > 180 && wheel_velocities->right <= 350){
-		PWM->right = (0.3757 * wheel_velocities->right) + 35.034;
-	} else if (wheel_velocities->right > 350 && wheel_velocities->right <= 400){
-		PWM->right = (1.6278 * wheel_velocities->right) - 399.32;
-	} else if (wheel_velocities->right > 400){
-		PWM->right = 255;
-	} else {
-		PWM->right = 0;
-	}
-
-	if (wheel_velocities->left <= 140){
-		PWM->left = 0;
-	} else if (wheel_velocities->left > 140 && wheel_velocities->left <= 180){
-		PWM->left = (0.7296 * wheel_velocities->left) - 21.009;
-	} else if (wheel_velocities->left > 180 && wheel_velocities->left <= 350){
-		PWM->left = (0.3757 * wheel_velocities->left) + 35.034;
-	} else if (wheel_velocities->left > 350 && wheel_velocities->left <= 400){
-		PWM->left = (1.6278 * wheel_velocities->left) - 399.32;
-	} else if (wheel_velocities->left > 400){
-		PWM->left = 255;
-	} else {
-		PWM->left = 0;
-	}
-	*/
-
-	/* Set the robot direction and send the PWM values to the wheel motors */
-	IOWR(MOTORES_BASE,0,*direction);
-	IOWR(PWM1_BASE,0,PWM->right);
-	IOWR(PWM2_BASE,0,PWM->left);
-}
-
-// FUNCTION: UpdateOdometry()
-// Description: function to compute the pose (x, y, theta) of the robot according to the encoder data
-void UpdateOdometry(rover_pose_t * pose, rover_encoders_t * delta_enc, rover_encoders_raw_t * enc_raw, rover_wheel_velocities_t * measured_wheel_velocities)
-{
-
-	rover_pose_t pose_dt = {0,0,0};
-
-	/* Odometry variables */
-	float Dr=0;
-	float Dl=0;
-	float Dc=0;
-
-	/* Read the values from the encoders */
-	volatile uint32_t encoder_ip = IORD(ENCODER_READING_BASE,0);
-	enc_raw->r2 = ((encoder_ip>>0)  & 0x000000FF);
-	enc_raw->r1 = ((encoder_ip>>8)  & 0x000000FF);
-	enc_raw->l2  = ((encoder_ip>>16) & 0x000000FF);
-	enc_raw->l1  = ((encoder_ip>>24) & 0x000000FF);
-
-	//printf("Encoder ip value: 0x%.8x \n", encoder_ip);
-	//printf("Encoder values: l1 %d, l2 %d, r1 %d r2 %d \n", cur_left_enc1, cur_left_enc2, cur_right_enc1, cur_right_enc2);
-
-	/* Update the cumulative encoders */
-	delta_enc->right	= enc_raw->r2;
-	delta_enc->left 	= - enc_raw->l2;
-
-	/* Compute Dl, Dr and Dc */
-	Dr = MM_PER_TICK * delta_enc->right;
-	Dl = MM_PER_TICK * delta_enc->left;
-	Dc = ((Dr+Dl)/2);
-
-	/* Compute the wheel velocities using Dr and Dl */
-	measured_wheel_velocities->right = 10 * Dr;
-	measured_wheel_velocities->left  = 10 * Dl;
-
-	/* Compute the x_dt, y_dt, theta_dt values from Dr, Dl, Dc */
-	pose_dt.x = Dc*cosf(pose->theta);
-	pose_dt.y = Dc*sinf(pose->theta);
-	pose_dt.theta = ((Dr-Dl)/L_WHEEL_SEPARATION);
-
-	/* Compute the new values x_new, y_new, theta_new for the robot pose */
-	pose->x += pose_dt.x;
-	pose->y += pose_dt.y;
-	theta_before += pose_dt.theta;
-	pose->theta = (0.5107 *(theta_before)) + 0.0735;
-}
-
-// FUNCTION: PrintStatus()
-// Description: function to send a message over the RF channel to a specific recipient with information of current status of the robot
-void PrintStatus (
-	uint8_t opt_to_print,
-	rover_pose_t * pose,
-	rover_pose_t * pose_error,
-	rover_encoders_raw_t * enc,
-	rover_velocities_t * velocities,
-	rover_wheel_velocities_t * wheel_velocities)
-{
-	/* Send information about the telemetry values */
-	if (opt_to_print == TELEMETRY_VALUES){
-		RoverSendMsg_MOTOR_TELEM(1,0,
-			wheel_velocities->left, wheel_velocities->right,
-			0, 0, /* TODO: get motor currents */
-			enc->l1, enc->l2, enc->r1, enc->r2);
-	}
-	/* Send information about the odometry values */
-	else if (opt_to_print == ODOMETRY_VALUES){
-		RoverSendMsg_CONTROL_OUTPUT(1,0,
-			pose->x, pose->y, pose->theta,
-			velocities->v,velocities->w,
-			pose_error->x, pose_error->y, pose_error->theta);
-	}
-	else {
-		printf("[ERR] Unknown print option (%d)!\n", opt_to_print);
-	}
-}
-
 /*
- * Interrupt Functions
+ * =====================================================================================
+ *  ARCHIVO      : rover_control.c
+ *  DESCRIPCION  : Lazo de control y maquina de estados de experimentos (ver rover_control.h).
+ *                 Modulo PORTABLE: el mismo archivo se compila en el Nios II y en el
+ *                 simulador de PC (sim/), lo que permite probar toda la logica sin el robot.
+ *
+ *  DIAGRAMA DE ESTADOS:
+ *
+ *          START (comando / KEY0)                llego / timeout / STOP / KEY0 / KEY1
+ *     IDLE ----------------------->  RUNNING  ------------------------------------> IDLE
+ *      ^  (motores apagados)          (control activo)    (se envia $SUM con indices)
+ *      |__ MOTOR l r ms (prueba de motores, solo en IDLE)
+ * =====================================================================================
  */
+#include <math.h>
+#include <string.h>
+#include "rover_control.h"
+#include "rover_params.h"
+#include "rover_math.h"
+#include "rover_odometry.h"
+#include "rover_pose_controller.h"
+#include "rover_wheel_control.h"
+#include "rover_mission.h"
+#include "rover_logger.h"
+#include "rover_hw.h"
+#include "rover_port.h"
+#include "rover_sensing.h"
 
-// FUNCTION: irqkey()
-// Description: function to define the interruptions of the FPGA board buttons
-static void irqkey (void * context, alt_u32 id){
-	led_val = 0;
-	IOWR_ALTERA_AVALON_PIO_EDGE_CAP(KEY_BASE, 0);
-	IOWR_ALTERA_AVALON_PIO_IRQ_MASK(KEY_BASE, 0x3);
-	IOWR_16DIRECT(KEY_BASE, 0, 0); // reset request
+/* -------------------------------- ESTADO PRIVADO ---------------------------------- */
+
+/* Configuracion elegida para el proximo experimento (la escribe el supervisor). */
+typedef struct {
+	rover_controller_id_t ctrl;
+	rover_mode_t          mode;
+	rover_wheel_ctrl_id_t wheel;
+} control_cfg_t;
+
+/* Peticiones pendientes (las escribe el supervisor, las consume Control_Step). */
+typedef struct {
+	bool     start, stop, reset_odom;
+	bool     motor_test;
+	int16_t  mt_left, mt_right;
+	uint32_t mt_ms;
+	float    man_v, man_w;
+	uint32_t man_t_ms;
+} control_req_t;
+
+static control_cfg_t          s_cfg;          /* protegido con seccion critica */
+static control_req_t          s_req;          /* protegido con seccion critica */
+static rover_mission_t        s_path;         /* puntos de MODE_PATH (solo en IDLE) */
+static rover_control_status_t s_status;       /* protegido con seccion critica */
+
+/* Lo siguiente solo lo usa la tarea de control (no necesita proteccion). */
+static rover_exp_state_t   s_state;
+static rover_odometry_t    s_odom;
+static rover_pose_ctrl_t   s_pose_ctrl;
+static rover_wheel_ctrl_t  s_wheel_ctrl;
+static rover_mission_t     s_mission;
+static rover_metrics_t     s_metrics;
+static log_exp_meta_t      s_meta;
+static rover_velocities_t  s_cmd_prev;        /* comando anterior (limitador de aceleracion) */
+static uint32_t            s_t0_ms;           /* inicio del experimento */
+static uint32_t            s_k;               /* numero de muestra */
+static uint16_t            s_exp_counter;
+static bool                s_safety_front_prev, s_safety_rear_prev, s_bump_prev;
+static rover_end_reason_t  s_last_end;
+/* prueba de motores */
+static bool                s_mt_active;
+static int16_t             s_mt_left, s_mt_right;
+static uint32_t            s_mt_end_ms;
+
+static const float kDt = (float)CONTROL_PERIOD_MS / 1000.0f;   /* periodo [s] */
+
+/* ------------------------------ PETICIONES (API) ---------------------------------- */
+
+bool Control_RequestStart(void)
+{
+	bool ok;
+	Port_EnterCritical();
+	ok = (s_status.state != EXP_RUNNING);
+	if (ok) s_req.start = true;
+	Port_ExitCritical();
+	return ok;
 }
-/*--------------------------------------------------------------------------------------*/
+
+void Control_RequestStop(void)
+{
+	Port_EnterCritical();
+	s_req.stop = true;
+	s_req.motor_test = false;
+	Port_ExitCritical();
+}
+
+void Control_RequestResetOdometry(void)
+{
+	Port_EnterCritical();
+	s_req.reset_odom = true;
+	Port_ExitCritical();
+}
+
+/* Macro auxiliar: cambia un campo de s_cfg solo si no hay experimento en curso. */
+#define SET_CFG_IF_IDLE(field, val)                         \
+	do {                                                    \
+		bool ok_;                                           \
+		Port_EnterCritical();                               \
+		ok_ = (s_status.state != EXP_RUNNING);              \
+		if (ok_) { s_cfg.field = (val); s_status.field = (val); } \
+		Port_ExitCritical();                                \
+		return ok_;                                         \
+	} while (0)
+
+bool Control_SetController(rover_controller_id_t id)
+{
+	if (id >= CTRL_COUNT) return false;
+	SET_CFG_IF_IDLE(ctrl, id);
+}
+
+bool Control_SetMode(rover_mode_t mode)
+{
+	if (mode >= MODE_COUNT) return false;
+	SET_CFG_IF_IDLE(mode, mode);
+}
+
+bool Control_SetWheelCtrl(rover_wheel_ctrl_id_t id)
+{
+	if (id >= WHEEL_CTRL_COUNT) return false;
+	SET_CFG_IF_IDLE(wheel, id);
+}
+
+bool Control_PathClear(void)
+{
+	bool ok;
+	Port_EnterCritical();
+	ok = (s_status.state != EXP_RUNNING);
+	if (ok) { Mission_Clear(&s_path); s_status.path_count = 0; }
+	Port_ExitCritical();
+	return ok;
+}
+
+bool Control_PathAdd(float x, float y, float theta_rad)
+{
+	bool ok;
+	Port_EnterCritical();
+	ok = (s_status.state != EXP_RUNNING) && Mission_Add(&s_path, x, y, theta_rad);
+	s_status.path_count = s_path.count;
+	Port_ExitCritical();
+	return ok;
+}
+
+void Control_ManualCommand(float v, float w)
+{
+	Port_EnterCritical();
+	s_req.man_v = v;
+	s_req.man_w = w;
+	s_req.man_t_ms = Port_TimeMs();
+	Port_ExitCritical();
+}
+
+bool Control_RequestMotorTest(int16_t pwm_left, int16_t pwm_right, uint32_t ms)
+{
+	bool ok;
+	Port_EnterCritical();
+	ok = (s_status.state != EXP_RUNNING);
+	if (ok) {
+		s_req.motor_test = true;
+		s_req.mt_left = pwm_left;
+		s_req.mt_right = pwm_right;
+		s_req.mt_ms = ms;
+	}
+	Port_ExitCritical();
+	return ok;
+}
+
+void Control_GetStatus(rover_control_status_t *st)
+{
+	Port_EnterCritical();
+	*st = s_status;
+	Port_ExitCritical();
+}
+
+/* ------------------------------ INICIALIZACION ------------------------------------ */
+
+void Control_Init(void)
+{
+	rover_pose_t origin = { 0.0f, 0.0f, 0.0f };
+	memset(&s_req, 0, sizeof(s_req));
+	memset(&s_status, 0, sizeof(s_status));
+	s_cfg.ctrl  = CTRL_PID;
+	s_cfg.mode  = MODE_GOAL;
+	s_cfg.wheel = WHEEL_CTRL_PI;
+	s_status.ctrl  = s_cfg.ctrl;
+	s_status.mode  = s_cfg.mode;
+	s_status.wheel = s_cfg.wheel;
+	s_state = EXP_IDLE;
+	s_exp_counter = 0;
+	s_last_end = END_NONE;
+	s_mt_active = false;
+	Mission_Clear(&s_path);
+	Odometry_Reset(&s_odom, &origin);
+	PoseCtrl_Init(&s_pose_ctrl, CTRL_PID);
+	WheelCtrl_Init(&s_wheel_ctrl, WHEEL_CTRL_PI);
+	Metrics_Reset(&s_metrics);
+}
+
+/* --------------------------- INICIO / FIN DE EXPERIMENTO -------------------------- */
+
+static void experiment_start(uint32_t now)
+{
+	rover_pose_t origin = { 0.0f, 0.0f, 0.0f };
+	control_cfg_t cfg;
+
+	Port_EnterCritical();
+	cfg = s_cfg;
+	Port_ExitCritical();
+
+	s_exp_counter++;
+	s_meta.exp_id = s_exp_counter;
+	s_meta.ctrl   = cfg.ctrl;
+	s_meta.mode   = cfg.mode;
+	s_meta.wheel  = cfg.wheel;
+	s_meta.t0_ms  = now;
+
+	/* El marco del mundo se fija en la pose inicial: el robot empieza en (0,0,0). */
+	Odometry_Reset(&s_odom, &origin);
+
+	/* Construir la mision segun el modo */
+	switch (cfg.mode) {
+	case MODE_SQUARE:
+		Mission_BuildSquare(&s_mission, g_params.square_side);
+		break;
+	case MODE_PATH:
+		Port_EnterCritical();
+		s_mission = s_path;
+		Port_ExitCritical();
+		if (s_mission.count == 0) {
+			Log_Event("WARN", "PATH_EMPTY_USING_GOAL", 0);
+			Mission_BuildGoal(&s_mission, g_params.goal_x, g_params.goal_y, DEG2RAD(g_params.goal_th_deg));
+		} else {
+			Mission_Finalize(&s_mission);
+		}
+		break;
+	case MODE_GOAL:
+	case MODE_MANUAL:
+	case MODE_IDENT:
+	case MODE_WHEELTEST:
+	default:
+		Mission_BuildGoal(&s_mission, g_params.goal_x, g_params.goal_y, DEG2RAD(g_params.goal_th_deg));
+		break;
+	}
+
+	PoseCtrl_Init(&s_pose_ctrl, cfg.ctrl);
+	WheelCtrl_Init(&s_wheel_ctrl, cfg.wheel);
+	Metrics_Reset(&s_metrics);
+	s_cmd_prev.v = s_cmd_prev.w = 0.0f;
+	s_t0_ms = now;
+	s_k = 0;
+	s_safety_front_prev = s_safety_rear_prev = s_bump_prev = false;
+	s_mt_active = false;
+
+	Log_ExperimentStart(&s_meta, &s_mission);
+	s_state = EXP_RUNNING;
+}
+
+static void experiment_finish(rover_end_reason_t reason)
+{
+	Hw_MotorsStop();
+	WheelCtrl_Reset(&s_wheel_ctrl);
+	s_cmd_prev.v = s_cmd_prev.w = 0.0f;
+	s_last_end = reason;
+	Log_ExperimentEnd(&s_meta, &s_metrics, reason);
+	s_state = EXP_IDLE;
+}
+
+/* ------------------------------ CAPA DE SEGURIDAD --------------------------------- */
+
+/* true si algun sensor de la mascara ve un obstaculo mas cerca que safe_mm. */
+static bool obstacle_in(const rover_sensors_t *sens, uint32_t mask)
+{
+	int i;
+	for (i = 0; i < ULTRASONIC_COUNT; ++i) {
+		if ((mask & (1u << i)) && (sens->us_valid_mask & (1u << i))) {
+			if ((float)sens->us_mm[i] < g_params.safe_mm) return true;
+		}
+	}
+	return false;
+}
+
+/* --------------------------- SECUENCIAS DE PRUEBA --------------------------------- */
+
+/* IDENT: escalones de PWM alternando el sentido (+a, -a, +2a, -2a ...) para que el robot
+ * no se aleje. Devuelve false al terminar la secuencia. */
+static bool ident_sequence(float t_s, rover_lr_t *pwm)
+{
+	uint32_t idx = (uint32_t)(t_s / g_params.id_step_s);
+	float level, sign;
+	if (idx >= IDENT_STEPS) return false;
+	level = g_params.id_pwm_max * (float)(idx / 2u + 1u) / (float)(IDENT_STEPS / 2u);
+	sign  = ((idx % 2u) == 0u) ? 1.0f : -1.0f;
+	pwm->left = pwm->right = sign * level;
+	return true;
+}
+
+/* WHEEL: escalones de velocidad de oruga alternando el sentido. */
+static bool wheeltest_sequence(float t_s, rover_lr_t *ref)
+{
+	uint32_t idx = (uint32_t)(t_s / g_params.wt_step_s);
+	float level, sign;
+	if (idx >= WHEELTEST_STEPS) return false;
+	level = g_params.wt_vmax * (float)(idx / 2u + 1u) / (float)(WHEELTEST_STEPS / 2u);
+	sign  = ((idx % 2u) == 0u) ? 1.0f : -1.0f;
+	ref->left = ref->right = sign * level;
+	return true;
+}
+
+/* ------------------------------- EXPERIMENTO -------------------------------------- */
+
+static void experiment_step(uint32_t now, const rover_sensors_t *sens,
+                            const rover_encoders_raw_t *raw, float manual_v, float manual_w,
+                            uint32_t manual_t)
+{
+	rover_velocities_t  cmd = { 0.0f, 0.0f };
+	rover_pose_errors_t err;
+	rover_lr_t          ref = { 0.0f, 0.0f }, pwm = { 0.0f, 0.0f };
+	const rover_goal_t *goal = Mission_Current(&s_mission);
+	float   t_s = (float)(now - s_t0_ms) / 1000.0f;
+	bool    finished = false, pose_mode = false, direct_pwm = false, wheel_only = false;
+	uint8_t flags = 0;
+	log_sample_t smp;
+
+	memset(&err, 0, sizeof(err));
+
+	/* ------------- a) comando de alto nivel segun el modo ------------- */
+	switch (s_meta.mode) {
+	case MODE_GOAL:
+	case MODE_SQUARE:
+	case MODE_PATH:
+		pose_mode = true;
+		if (PoseCtrl_Run(&s_pose_ctrl, &s_odom.pose, goal, kDt, &cmd, &err)) {
+			if (Mission_Advance(&s_mission)) {
+				/* waypoint intermedio cumplido: pasar al siguiente sin detenerse */
+				Log_Event("WP", "REACHED", (int32_t)s_mission.index - 1);
+				goal = Mission_Current(&s_mission);
+				PoseCtrl_NewGoal(&s_pose_ctrl);
+				(void)PoseCtrl_Run(&s_pose_ctrl, &s_odom.pose, goal, kDt, &cmd, &err);
+			} else {
+				finished = true;      /* ultimo objetivo cumplido */
+				cmd.v = cmd.w = 0.0f;
+			}
+		}
+		break;
+
+	case MODE_MANUAL:
+		PoseCtrl_ComputeErrors(&s_odom.pose, goal, &err);
+		if ((now - manual_t) < (uint32_t)g_params.man_timeout) {
+			cmd.v = manual_v;
+			cmd.w = manual_w;
+		}
+		break;
+
+	case MODE_IDENT:
+		PoseCtrl_ComputeErrors(&s_odom.pose, goal, &err);
+		direct_pwm = true;
+		if (!ident_sequence(t_s, &pwm)) finished = true;
+		break;
+
+	case MODE_WHEELTEST:
+		PoseCtrl_ComputeErrors(&s_odom.pose, goal, &err);
+		wheel_only = true;
+		if (!wheeltest_sequence(t_s, &ref)) finished = true;
+		break;
+
+	default:
+		finished = true;
+		break;
+	}
+
+	/* ------------- b) limites comunes de velocidad y aceleracion ------------- */
+	if (!direct_pwm && !wheel_only) {
+		float v_t = clampf(cmd.v, -g_params.v_max, g_params.v_max);
+		float w_t = clampf(cmd.w, -g_params.w_max, g_params.w_max);
+		float v_l = rate_limit(s_cmd_prev.v, v_t, g_params.acc_v * kDt);
+		float w_l = rate_limit(s_cmd_prev.w, w_t, g_params.acc_w * kDt);
+		if (fabsf(v_l - cmd.v) > 1e-4f) flags |= FLAG_SAT_V;
+		if (fabsf(w_l - cmd.w) > 1e-4f) flags |= FLAG_SAT_W;
+		cmd.v = v_l;
+		cmd.w = w_l;
+
+		/* ------------- c) capa de seguridad por ultrasonido ------------- */
+		if (g_params.safe_on > 0.5f) {
+			bool front = obstacle_in(sens, (uint32_t)g_params.safe_fmask);
+			bool rear  = obstacle_in(sens, (uint32_t)g_params.safe_rmask);
+			if (front && cmd.v > 0.0f) { cmd.v = 0.0f; flags |= FLAG_SAFETY_FRONT; }
+			if (rear  && cmd.v < 0.0f) { cmd.v = 0.0f; flags |= FLAG_SAFETY_REAR;  }
+			if ((flags & FLAG_SAFETY_FRONT) && !s_safety_front_prev) {
+				Log_Event("SAFETY", "FRONT_STOP", 0);
+				s_metrics.safety_events++;
+			}
+			if ((flags & FLAG_SAFETY_REAR) && !s_safety_rear_prev) {
+				Log_Event("SAFETY", "REAR_STOP", 0);
+				s_metrics.safety_events++;
+			}
+			s_safety_front_prev = (flags & FLAG_SAFETY_FRONT) != 0u;
+			s_safety_rear_prev  = (flags & FLAG_SAFETY_REAR)  != 0u;
+		}
+		s_cmd_prev = cmd;
+
+		/* ------------- d) cinematica inversa ------------- */
+		(void)WheelCtrl_InverseKinematics(&cmd, &ref);
+	}
+
+	/* ------------- d') controlador de rueda -> PWM ------------- */
+	if (finished) {
+		ref.left = ref.right = 0.0f;
+		pwm.left = pwm.right = 0.0f;
+		WheelCtrl_Reset(&s_wheel_ctrl);
+	} else if (direct_pwm) {
+		WheelCtrl_DirectPwm(&s_wheel_ctrl, &pwm, &pwm);
+	} else {
+		WheelCtrl_Update(&s_wheel_ctrl, &ref, &s_odom.speed, kDt, &pwm);
+	}
+	if (s_wheel_ctrl.saturated) flags |= FLAG_SAT_PWM;
+	if (err.stage == POSE_STAGE_FINAL && pose_mode) flags |= FLAG_FINAL_STAGE;
+	if (sens->bump) {
+		flags |= FLAG_BUMP;
+		if (!s_bump_prev) Log_Event("BUMP", "ACCEL", 0);   /* solo al empezar el golpe */
+	}
+	s_bump_prev = sens->bump;
+
+	Hw_MotorsSet((int16_t)lroundf(pwm.left), (int16_t)lroundf(pwm.right));
+
+	/* ------------- e) indices de desempeno ------------- */
+	{
+		float power = 0.0f;
+		if (g_params.cur_mon > 0.5f && sens->adc_ok) {
+			power = sens->vbat_v * (fabsf(sens->i_left_a) + fabsf(sens->i_right_a));
+		}
+		Metrics_Update(&s_metrics, kDt, err.rho, err.alpha, err.e_theta, err.stage,
+		               (uint8_t)(s_mission.index + 1u) >= s_mission.count,
+		               cmd.v, cmd.w, pwm.left, pwm.right, s_odom.path_m, power);
+	}
+
+	/* ------------- f) registro de la muestra ------------- */
+	smp.k      = s_k++;
+	smp.t_ms   = now - s_t0_ms;
+	smp.stage  = err.stage;
+	smp.wp     = s_mission.index;
+	smp.flags  = flags;
+	smp.reserved = 0;
+	smp.x = s_odom.pose.x;  smp.y = s_odom.pose.y;  smp.th = s_odom.pose.theta;
+	smp.xg = goal ? goal->x : 0.0f;
+	smp.yg = goal ? goal->y : 0.0f;
+	smp.thg = goal ? goal->theta : 0.0f;
+	smp.rho = err.rho;  smp.alpha = err.alpha;  smp.eth = err.e_theta;
+	smp.v = cmd.v;  smp.w = cmd.w;
+	smp.vl_ref = ref.left;  smp.vr_ref = ref.right;
+	smp.vl = s_odom.speed.left;  smp.vr = s_odom.speed.right;
+	smp.pwm_l = (int16_t)lroundf(pwm.left);
+	smp.pwm_r = (int16_t)lroundf(pwm.right);
+	smp.e_l1 = raw->l1;  smp.e_l2 = raw->l2;  smp.e_r1 = raw->r1;  smp.e_r2 = raw->r2;
+	Log_Sample(&smp);
+
+	/* actualizar estado publico (banderas) */
+	Port_EnterCritical();
+	s_status.flags = flags;
+	Port_ExitCritical();
+
+	/* ------------- g) condiciones de fin ------------- */
+	if (finished) {
+		experiment_finish(END_REACHED);
+	} else if (t_s > g_params.exp_timeout) {
+		experiment_finish(END_TIMEOUT);
+	}
+}
+
+/* ------------------------------- PASO DE CONTROL ---------------------------------- */
+
+void Control_Step(void)
+{
+	uint32_t now = Port_TimeMs();
+	rover_encoders_raw_t raw;
+	rover_sensors_t sens;
+	control_req_t req;
+
+	/* 1) encoders + odometria (siempre) */
+	Hw_EncodersRead(&raw);
+	Odometry_Update(&s_odom, &raw, kDt);
+
+	/* 2) sensores */
+	Sensing_GetSnapshot(&sens);
+
+	/* 3) peticiones del supervisor (se copian y se borran de forma atomica) */
+	Port_EnterCritical();
+	req = s_req;
+	s_req.start = s_req.stop = s_req.reset_odom = s_req.motor_test = false;
+	Port_ExitCritical();
+
+	if (req.stop) {
+		s_mt_active = false;
+		if (s_state == EXP_RUNNING) experiment_finish(END_ABORTED);
+		Hw_MotorsStop();
+	}
+	if (req.reset_odom && s_state != EXP_RUNNING) {
+		rover_pose_t origin = { 0.0f, 0.0f, 0.0f };
+		Odometry_Reset(&s_odom, &origin);
+	}
+	if (req.start && s_state != EXP_RUNNING) {
+		experiment_start(now);
+	}
+	if (req.motor_test && s_state != EXP_RUNNING) {
+		s_mt_active = true;
+		s_mt_left   = req.mt_left;
+		s_mt_right  = req.mt_right;
+		s_mt_end_ms = now + req.mt_ms;
+		Log_Event("MOTOR_TEST", "START", req.mt_left * 1000 + req.mt_right);
+	}
+
+	/* 4) experimento o reposo */
+	if (s_state == EXP_RUNNING) {
+		experiment_step(now, &sens, &raw, req.man_v, req.man_w, req.man_t_ms);
+	} else if (s_mt_active) {
+		if ((int32_t)(now - s_mt_end_ms) >= 0) {
+			s_mt_active = false;
+			Hw_MotorsStop();
+			Log_Event("MOTOR_TEST", "END", 0);
+		} else {
+			Hw_MotorsSet(s_mt_left, s_mt_right);
+		}
+	} else {
+		Hw_MotorsStop();
+		WheelCtrl_Reset(&s_wheel_ctrl);
+	}
+
+	/* 5) publicar estado */
+	Port_EnterCritical();
+	s_status.state       = s_state;
+	s_status.exp_id      = s_exp_counter;
+	s_status.last_end    = s_last_end;
+	s_status.pose        = s_odom.pose;
+	s_status.speed       = s_odom.speed;
+	s_status.ticks_left  = s_odom.ticks_left;
+	s_status.ticks_right = s_odom.ticks_right;
+	s_status.wp_index    = s_mission.index;
+	s_status.wp_count    = s_mission.count;
+	s_status.t_exp_s     = (s_state == EXP_RUNNING) ? (float)(now - s_t0_ms) / 1000.0f : s_status.t_exp_s;
+	s_status.motor_test  = s_mt_active;
+	s_status.last_metrics = s_metrics;
+	if (s_state != EXP_RUNNING) s_status.flags = 0;
+	Port_ExitCritical();
+}

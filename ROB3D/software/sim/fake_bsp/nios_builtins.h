@@ -1,0 +1,11 @@
+/* Sustitutos de los "builtins" del compilador Nios II, SOLO para verificar sintaxis en PC */
+#define __builtin_rdctl(r)        (0)
+#define __builtin_wrctl(r, v)     ((void)(v))
+#define __builtin_ldwio(p)        (*(volatile int *)(p))
+#define __builtin_stwio(p, v)     (*(volatile int *)(p) = (v))
+#define __builtin_ldhuio(p)       (*(volatile unsigned short *)(p))
+#define __builtin_sthio(p, v)     (*(volatile short *)(p) = (v))
+#define __builtin_ldbuio(p)       (*(volatile unsigned char *)(p))
+#define __builtin_stbio(p, v)     (*(volatile char *)(p) = (v))
+#define __builtin_ldhio(p)        (*(volatile short *)(p))
+#define __builtin_ldbio(p)        (*(volatile signed char *)(p))

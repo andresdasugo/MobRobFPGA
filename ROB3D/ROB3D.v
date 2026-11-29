@@ -232,7 +232,9 @@ PWM u2 (
 	assign GPIO_1[24] 		= pwmout2;
 	assign GPIO_1[22] 		= pwmout2;	
 	
-	assign LED = led_test;
-	//assign LED = led_processor;
+	// v2.0: los LEDs se conectan al PIO "LED" del Nios II (antes: led_test, un cable sin
+	// fuente que dejaba los LEDs apagados). El firmware los usa como indicadores de estado.
+	//assign LED = led_test;
+	assign LED = led_processor;
 
 endmodule
